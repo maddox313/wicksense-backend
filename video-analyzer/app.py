@@ -542,25 +542,33 @@ def fetch_transcript_via_rapidapi(youtube_url, video_id, request_id):
     if not HTTP_REQUESTS_AVAILABLE:
         return None, "requests library not available"
 
-    log.info("[RAPIDAPI:%s] Fetching transcript for video_id=%s via RapidAPI", request_id, video_id)
+    log.info("[RAPIDAPI:%s] Fetching transcript for video_id=%s via /api/transcript-with-url", request_id, video_id)
 
     try:
-        url = "https://%s/api/transcript" % RAPIDAPI_HOST
+        url = "https://%s/api/transcript-with-url" % RAPIDAPI_HOST
         headers = {
             "X-RapidAPI-Key":  RAPIDAPI_KEY,
             "X-RapidAPI-Host": RAPIDAPI_HOST,
         }
         params = {"url": youtube_url, "lang": "en"}
 
-        resp = http_requests.get(url, headers=headers, params=params, timeout=30)
+        resp = http_requests.get(url, headers=headers, params=params, timeout=45)
         log.info("[RAPIDAPI:%s] Response: HTTP %d", request_id, resp.status_code)
 
+        if resp.status_code == 429:
+            log.warning("[RAPIDAPI:%s] Monthly or rate limit reached", request_id)
+            return None, "RapidAPI request limit reached"
         if resp.status_code != 200:
             error_msg = "RapidAPI returned HTTP %d: %s" % (resp.status_code, resp.text[:500])
             log.warning("[RAPIDAPI:%s] %s", request_id, error_msg)
             return None, error_msg
 
         data = resp.json()
+
+        if isinstance(data, dict) and data.get("success") is False:
+            error_msg = data.get("error") or "RapidAPI transcript request failed"
+            log.warning("[RAPIDAPI:%s] %s", request_id, error_msg)
+            return None, error_msg
 
         # Handle array of transcript segments
         if isinstance(data, list):
@@ -574,6 +582,10 @@ def fetch_transcript_via_rapidapi(youtube_url, video_id, request_id):
                     seg.get("text", "") if isinstance(seg, dict) else str(seg)
                     for seg in transcript_text
                 ).strip()
+            elif transcript_text is None:
+                transcript_text = ""
+            else:
+                transcript_text = str(transcript_text).strip()
         else:
             transcript_text = str(data)
 
@@ -584,9 +596,12 @@ def fetch_transcript_via_rapidapi(youtube_url, video_id, request_id):
             log.warning("[RAPIDAPI:%s] Empty or short transcript (%d chars)", request_id, len(transcript_text) if transcript_text else 0)
             return None, "Empty transcript from RapidAPI"
 
+    except http_requests.Timeout:
+        log.warning("[RAPIDAPI:%s] Request timed out", request_id)
+        return None, "RapidAPI request timed out"
     except Exception as exc:
         log.error("[RAPIDAPI:%s] Exception: %s", request_id, exc)
-        return None, str(exc)
+        return None, "RapidAPI request failed"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

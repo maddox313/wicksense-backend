@@ -83,6 +83,95 @@ class YouTubeCaptionTests(unittest.TestCase):
         download.assert_not_called()
         transcribe.assert_not_called()
 
+    def test_rapidapi_uses_transcript_with_url_and_skips_claude(self):
+        import app as video_app
+
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {
+            "success": True,
+            "transcript": [{
+                "text": "Buy gold when the lower wick rejects support and the candle closes bullish.",
+                "duration": 3.2,
+                "offset": 0.0,
+                "lang": "en",
+            }],
+        }
+        with patch.object(video_app, "RAPIDAPI_KEY", "test-key"), \
+             patch.object(video_app, "HTTP_REQUESTS_AVAILABLE", True), \
+             patch.object(video_app.http_requests, "get", return_value=response) as get, \
+             patch.object(video_app, "analyze_with_claude") as claude, \
+             patch.object(video_app, "guard_analyzer_request", return_value=("subscriber", None)):
+            text, error = video_app.fetch_transcript_via_rapidapi(
+                "https://www.youtube.com/watch?v=DKohGRr18ZA",
+                "DKohGRr18ZA",
+                "test",
+            )
+            route = video_app.app.test_client().post(
+                "/api/extract-youtube-transcript",
+                json={"youtube_url": "https://www.youtube.com/watch?v=DKohGRr18ZA"},
+                headers={"Authorization": "Bearer elite"},
+            )
+        self.assertIsNone(error)
+        self.assertIn("lower wick", text)
+        called_url = get.call_args.args[0]
+        self.assertTrue(called_url.endswith("/api/transcript-with-url"))
+        self.assertEqual(get.call_args.kwargs["params"]["url"], "https://www.youtube.com/watch?v=DKohGRr18ZA")
+        self.assertEqual(get.call_args.kwargs["headers"]["X-RapidAPI-Host"], "youtube-transcript3.p.rapidapi.com")
+        self.assertEqual(route.status_code, 200)
+        self.assertEqual(route.get_json()["source"], "rapidapi")
+        claude.assert_not_called()
+
+    def test_rapidapi_failure_body_is_not_a_transcript(self):
+        import app as video_app
+
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {"success": False, "error": "Failed to fetch transcript"}
+        with patch.object(video_app, "RAPIDAPI_KEY", "test-key"), \
+             patch.object(video_app, "HTTP_REQUESTS_AVAILABLE", True), \
+             patch.object(video_app.http_requests, "get", return_value=response):
+            text, error = video_app.fetch_transcript_via_rapidapi(
+                "https://www.youtube.com/watch?v=DKohGRr18ZA",
+                "DKohGRr18ZA",
+                "test",
+            )
+        self.assertIsNone(text)
+        self.assertEqual(error, "Failed to fetch transcript")
+
+    def test_missing_key_quota_and_timeout_do_not_raise(self):
+        import app as video_app
+
+        with patch.object(video_app, "RAPIDAPI_KEY", ""), \
+             patch.object(video_app.http_requests, "get") as get:
+            text, error = video_app.fetch_transcript_via_rapidapi(
+                "https://www.youtube.com/watch?v=DKohGRr18ZA", "DKohGRr18ZA", "test",
+            )
+        self.assertIsNone(text)
+        self.assertEqual(error, "RAPIDAPI_KEY not set")
+        get.assert_not_called()
+
+        limited = MagicMock()
+        limited.status_code = 429
+        limited.text = "Too many requests"
+        with patch.object(video_app, "RAPIDAPI_KEY", "test-key"), \
+             patch.object(video_app, "HTTP_REQUESTS_AVAILABLE", True), \
+             patch.object(video_app.http_requests, "get", return_value=limited):
+            text, error = video_app.fetch_transcript_via_rapidapi(
+                "https://www.youtube.com/watch?v=DKohGRr18ZA", "DKohGRr18ZA", "test",
+            )
+        self.assertIsNone(text)
+        self.assertEqual(error, "RapidAPI request limit reached")
+
+        with patch.object(video_app, "RAPIDAPI_KEY", "test-key"), \
+             patch.object(video_app, "HTTP_REQUESTS_AVAILABLE", True), \
+             patch.object(video_app.http_requests, "get", side_effect=video_app.http_requests.Timeout("timed out")):
+            text, error = video_app.fetch_transcript_via_rapidapi(
+                "https://www.youtube.com/watch?v=DKohGRr18ZA", "DKohGRr18ZA", "test",
+            )
+        self.assertIsNone(text)
+        self.assertEqual(error, "RapidAPI request timed out")
+
     def test_missing_session_does_not_fetch_captions(self):
         import app as video_app
 
