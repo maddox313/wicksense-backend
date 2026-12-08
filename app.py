@@ -51,7 +51,7 @@ MARKET_SYMBOLS = {
     "GOLD":       "XAU/USD",   # ✅ unchanged — spot gold, IBKR CFD
     "NASDAQ":     "QQQ",       # ✅ ETF with full volume — Alpaca trades this
     "DOWJONES":   "DIA",       # ✅ ETF with full volume — Alpaca trades this
-    "NATURALGAS": "NG",        # ✅ unchanged — NG futures
+    "NATURALGAS": "UNG",       # UNG ETF. Never the NG equity ticker.
     "FUTURES":    "SPY",       # ✅ ETF with full volume — Alpaca trades this
 }
 
@@ -3081,7 +3081,7 @@ def start_twelvedata_stream():
                     "QQQ": "NASDAQ",
                     "DIA": "DowJones",
                     "XAU/USD": "Gold",
-                    "NG": "NaturalGas",    # ← FIXED
+                    "UNG": "NaturalGas",
                     "EUR/USD": "Forex",
                     "SPY": "Futures"
                }
@@ -3111,7 +3111,7 @@ def start_twelvedata_stream():
         ws.send(json.dumps({
             "action": "subscribe",
             "params": {
-                "symbols": "QQQ,DIA,XAU/USD,NG,EUR/USD,SPY"
+                "symbols": "QQQ,DIA,XAU/USD,UNG,EUR/USD,SPY"
             }
         }))
 
@@ -3222,6 +3222,10 @@ def fetch_live_market_data(
             print(f"❌ No symbol mapping for market: {market}", flush=True)
             return None
 
+        if market == "NATURALGAS" and symbol != "UNG":
+            print("NATURALGAS refused: provider symbol is not UNG", flush=True)
+            return None
+
         # -----------------------------
         # INTERVAL HANDLING (FIXED)
         # -----------------------------
@@ -3285,6 +3289,17 @@ def fetch_live_market_data(
         if "values" not in data:
             print(f"❌ TwelveData ERROR: {data}", flush=True)
             return None
+
+        if market == "NATURALGAS":
+            meta = data.get("meta") or {}
+            meta_symbol = str(meta.get("symbol") or "").upper()
+            meta_type = str(meta.get("type") or "").upper()
+            if meta_symbol != "UNG" or meta_type != "ETF":
+                print(
+                    f"NATURALGAS refused: series symbol={meta_symbol or 'missing'} type={meta_type or 'missing'}",
+                    flush=True,
+                )
+                return None
 
         # -----------------------------
         # DATAFRAME CREATION
