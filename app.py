@@ -56,18 +56,31 @@ MARKET_SYMBOLS = {
 }
 
 
+from interval_resolution import resolve_provider_interval
+
 INTERVAL_MAP = {
     "1m": "1min",
+    "1min": "1min",
     "5m": "5min",
+    "5min": "5min",
     "15m": "15min",
+    "15min": "15min",
     "30m": "30min",
+    "30min": "30min",
     "45m": "45min",
+    "45min": "45min",
     "1h": "1h",
+    "60m": "1h",
+    "60min": "1h",
     "2h": "2h",
     "4h": "4h",
     "8h": "8h",
     "1d": "1day",
-    "1w": "1week"
+    "1day": "1day",
+    "1w": "1week",
+    "1week": "1week",
+    "1mo": "1month",
+    "1month": "1month",
 }
 
 # /live-candles default history depth when client omits outputsize.
@@ -856,25 +869,8 @@ def get_market_from_request():
         return None
 
 
-def normalize_interval(interval: str) -> str:
-    interval_map = {
-        "1m": "1min",
-        "5m": "5min",
-        "15m": "15min",
-        "30m": "30min",
-        "45m": "45min",
-        "1h": "1h",
-        "2h": "2h",
-        "4h": "4h",
-        "8h": "8h",
-        "1d": "1day",
-        "1w": "1week",
-        "1mo": "1month",
-        "1day": "1day",
-        "1week": "1week",
-        "1month": "1month"
-    }
-    return interval_map.get(interval, interval)
+def normalize_interval(interval: str):
+    return resolve_provider_interval(interval)
 
 
 def get_current_utc_hour():
@@ -3229,16 +3225,7 @@ def fetch_live_market_data(
         # -----------------------------
         # INTERVAL HANDLING (FIXED)
         # -----------------------------
-        VALID_TWELVEDATA_INTERVALS = {
-            "1min", "5min", "15min", "30min", "45min",
-            "1h", "2h", "4h", "8h",
-            "1day", "1week"
-        }
-
-        if interval in VALID_TWELVEDATA_INTERVALS:
-            mapped_interval = interval
-        else:
-            mapped_interval = INTERVAL_MAP.get(interval)
+        mapped_interval = resolve_provider_interval(interval)
 
         if not mapped_interval:
             print(f"❌ Invalid interval mapping: {interval}", flush=True)
@@ -3311,8 +3298,11 @@ def fetch_live_market_data(
             "open": "Open",
             "high": "High",
             "low": "Low",
-            "close": "Close"
+            "close": "Close",
+            "volume": "Volume",
         }, inplace=True)
+        if "Volume" in df.columns:
+            df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce")
 
         # -----------------------------
         # CLEAN NUMERIC DATA
@@ -3380,28 +3370,13 @@ def fetch_candles():
                 "error": "Missing required field: market"
             }), 400
 
-        interval_map = {
-            "1m": "1min",
-            "5m": "5min",
-            "15m": "15min",
-            "15min": "15min",
-            "30m": "30min",
-            "30min": "30min",
-            "45m": "45min",
-            "45min": "45min",
-            "1h": "1h",
-            "2h": "2h",
-            "4h": "4h",
-            "8h": "8h",
-            "1d": "1day",
-            "1day": "1day",
-            "1w": "1week",
-            "1week": "1week",
-            "1mo": "1month",
-            "1month": "1month",
-        }
-
-        interval = interval_map.get(str(timeframe).strip().lower(), "1h")
+        interval = resolve_provider_interval(timeframe)
+        if not interval:
+            return jsonify({
+                "ok": False,
+                "error": "unsupported_interval",
+                "timeframe": timeframe,
+            }), 400
 
         print("\n========== FETCH CANDLES ROUTE ==========", flush=True)
         print("MARKET:", market, flush=True)
@@ -4504,6 +4479,8 @@ def evaluate_signal(df):
 
 def evaluate_signal_from_market(market: str, timeframe: str, outputsize: int = 30, user_id: str = None):
     normalized_timeframe = normalize_interval(timeframe)
+    if not normalized_timeframe:
+        return None
     df = fetch_live_market_data(market, interval=normalized_timeframe, outputsize=outputsize)
     signal_data = evaluate_signal(df)
     last_row = df.iloc[-1]
@@ -7125,6 +7102,8 @@ def backtest():
             market = market_aliases.get(requested_market, requested_market)
 
         timeframe = normalize_interval(get_string_from_request("timeframe", "1day"))
+        if not timeframe:
+            return jsonify({"error": "unsupported_interval"}), 400
         _ = get_string_from_request("start_date", "")
         _ = get_string_from_request("end_date", "")
 
@@ -7373,6 +7352,8 @@ def price_history():
 
         if not market:
             return jsonify({"error": "No market was provided"}), 400
+        if not timeframe:
+            return jsonify({"error": "unsupported_interval"}), 400
 
         market_aliases = {
             "EURUSD": "Forex",
@@ -7707,6 +7688,8 @@ def tradeplan():
         timeframe = normalize_interval(
             get_string_from_request("timeframe", "1day")
         )
+        if not timeframe:
+            return jsonify({"error": "unsupported_interval"}), 400
 
         settings = load_risk_settings()
 
@@ -8020,8 +8003,12 @@ def live_candles():
             flush=True,
         )
 
-        # ✅ Fix timeframe mapping
-        interval = INTERVAL_MAP.get(timeframe, "1h")
+        interval = resolve_provider_interval(timeframe)
+        if not interval:
+            return jsonify({
+                "error": "unsupported_interval",
+                "requested_interval": timeframe,
+            }), 400
 
         # ✅ Fetch data — honor client outputsize (default LIVE_CANDLES_OUTPUTSIZE)
         df = fetch_live_market_data(
@@ -8048,13 +8035,22 @@ def live_candles():
 
         for _, row in df.iterrows():
             try:
-                candles.append({
+                candle = {
                     "time": str(row.get("Datetime") or row.get("datetime")),
                     "open": float(str(row["Open"]).replace(",", "").strip()),
                     "high": float(str(row["High"]).replace(",", "").strip()),
                     "low": float(str(row["Low"]).replace(",", "").strip()),
-                    "close": float(str(row["Close"]).replace(",", "").strip())
-                })
+                    "close": float(str(row["Close"]).replace(",", "").strip()),
+                }
+                volume = row.get("Volume")
+                if volume is not None:
+                    try:
+                        volume_value = float(volume)
+                    except (TypeError, ValueError):
+                        volume_value = None
+                    if volume_value is not None and volume_value == volume_value:
+                        candle["volume"] = volume_value
+                candles.append(candle)
             except Exception as e:
                 print(f"⚠️ Skipping row: {e}", flush=True)
                 continue
@@ -8066,6 +8062,8 @@ def live_candles():
             "count": len(candles),
             "market": market,
             "interval": interval,
+            "requested_interval": timeframe,
+            "provider_interval": interval,
             "outputsize": outputsize,
             # Observational: documents that fetch_live_market_data requested UTC
             # for intraday intervals (TwelveData ignores timezone on daily+).
